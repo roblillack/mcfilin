@@ -959,7 +959,7 @@ impl Browser {
         // Off screen, scrolled out of view, the field takes no clicks.
         let rect = self.rename_rect().unwrap_or(Rect::new(0, 0, 0, 0));
         let r = self.rename.as_mut().expect("checked above");
-        r.input.rect = rect;
+        r.input.set_rect(rect);
         match event {
             Event::KeyDown {
                 key: Key::Named(NamedKey::Enter),
@@ -2424,7 +2424,7 @@ impl Widget for Browser {
         if let Some(rect) = self.rename_rect()
             && let Some(r) = &mut self.rename
         {
-            r.input.rect = rect;
+            r.input.set_rect(rect);
             r.input.paint(p, theme);
         }
         let status = self.status_rect();
