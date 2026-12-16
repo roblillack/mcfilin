@@ -20,7 +20,8 @@ mcfilin PATH   # open at PATH
 ```
 
 Folders kept at hand on the shelf, the path as icons, file info and
-thumbnails, drag and drop, and cut, copy and paste of files.
+thumbnails, Quick Look with the space bar, drag and drop, and cut, copy and
+paste of files.
 
 ## Installation
 
