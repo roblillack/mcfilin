@@ -17,6 +17,12 @@
 //! there is to know about them: a thumbnail (see [`crate::thumbs`]), the file
 //! type, size, dates, permissions, and owner.
 //!
+//! The space bar opens a Quick Look panel (see [`crate::quicklook`]) with a
+//! closer look at the selection of the column the keyboard is in, or at the
+//! column's folder with nothing selected. The keyboard stays with the columns,
+//! and the panel follows the selection until Space or Escape closes it. It
+//! keeps out of the way of a name being edited and of things being dragged.
+//!
 //! Selecting a folder in a column opens the next column for it; the view keeps
 //! the end of the path in sight. Items are dragged with the mouse onto a folder
 //! row, a column (its folder), or a folder icon in the path view: a plain drop
@@ -66,14 +72,15 @@ use saudade::{
 use crate::clipboard::Clipboard;
 use crate::fsops::{self, Entry, Op};
 use crate::info::{self, FileInfo};
+use crate::quicklook::{self, QuickLook};
 use crate::shelf::{self, Shelf};
 use crate::thumbs::{self, Thumb, Thumbnails};
 
 const FOLDER_ICON: SvgImage = include_svg!("assets/icons/folder.svg");
 const FILE_ICON: SvgImage = include_svg!("assets/icons/file.svg");
-const FOLDER_LARGE: SvgImage = include_svg!("assets/icons/folder-large.svg");
-const FILE_LARGE: SvgImage = include_svg!("assets/icons/file-large.svg");
-const FILES_LARGE: SvgImage = include_svg!("assets/icons/files-large.svg");
+pub(crate) const FOLDER_LARGE: SvgImage = include_svg!("assets/icons/folder-large.svg");
+pub(crate) const FILE_LARGE: SvgImage = include_svg!("assets/icons/file-large.svg");
+pub(crate) const FILES_LARGE: SvgImage = include_svg!("assets/icons/files-large.svg");
 const HOME_LARGE: SvgImage = include_svg!("assets/icons/home-large.svg");
 
 /// The narrowest a column gets before the window shows one column fewer.
@@ -414,6 +421,10 @@ pub struct Browser {
     thumbs: Thumbnails,
     /// The display scale of the last paint, to ask for thumbnails sharp enough.
     scale: f32,
+    /// The Quick Look panel, while it is open.
+    quick_look: Option<QuickLook>,
+    /// The part of the screen windows may take, as of the last paint, if known.
+    screen: Option<Rect>,
     dialog: Rc<RefCell<Dialog>>,
     /// Errors still to be shown, `(title, message)`, waiting for the dialog
     /// to be free.
@@ -454,6 +465,8 @@ impl Browser {
             info_height: 0,
             thumbs: Thumbnails::new(),
             scale: 1.0,
+            quick_look: None,
+            screen: None,
             dialog,
             errors: Vec::new(),
             this,
@@ -580,6 +593,98 @@ impl Browser {
     }
 
     // ------------------------------------------------------------------
+    // Quick Look.
+    // ------------------------------------------------------------------
+
+    pub fn quick_look(&self) -> bool {
+        self.quick_look.is_some()
+    }
+
+    pub fn toggle_quick_look(&mut self) {
+        self.typed.clear();
+        self.quick_look = match self.quick_look {
+            Some(_) => None,
+            None => Some(self.look_at(self.quick_look_subject())),
+        };
+    }
+
+    /// What Quick Look is about: the selection of the active column, or with
+    /// nothing selected there, its own folder.
+    pub(crate) fn quick_look_subject(&self) -> Vec<PathBuf> {
+        let col = &self.columns[self.active_slot()];
+        if col.selected.is_empty() {
+            vec![col.dir.clone()]
+        } else {
+            col.selected_paths()
+        }
+    }
+
+    fn look_at(&self, subject: Vec<PathBuf>) -> QuickLook {
+        let items = match &subject[..] {
+            [one] => self
+                .columns
+                .iter()
+                .find(|c| c.dir == *one && c.error.is_none())
+                .map(|c| c.entries.len()),
+            _ => None,
+        };
+        QuickLook::new(subject, items)
+    }
+
+    /// Where the Quick Look panel is, while it shows: in the middle of the
+    /// screen, or of the window where the screen isn't known.
+    fn quick_look_rect(&self) -> Option<Rect> {
+        let dragging = matches!(
+            self.gesture,
+            Gesture::Drag { .. } | Gesture::ShelfDrag { .. }
+        ) || self.os_hover.is_some();
+        if self.quick_look.is_none() || self.rename.is_some() || dragging {
+            return None;
+        }
+        if self.bounds.w <= 0 || self.bounds.h <= 0 {
+            return None; // minimized
+        }
+        Some(quicklook::place(self.screen.unwrap_or(self.bounds)))
+    }
+
+    /// The window the Quick Look panel takes, in the window's coordinates.
+    pub fn quick_look_window(&self) -> Option<Rect> {
+        self.quick_look_rect().map(quicklook::with_shadow)
+    }
+
+    pub fn paint_quick_look(&mut self, p: &mut Painter, theme: &Theme) {
+        let Some(rect) = self.quick_look_rect() else {
+            return;
+        };
+        // It is drawn into its own window, and no other.
+        if p.popup_anchor() == Some(quicklook::with_shadow(rect))
+            && let Some(panel) = &mut self.quick_look
+        {
+            panel.paint(p, theme, rect, &mut self.thumbs);
+        }
+    }
+
+    /// Hands what the pointer does to the Quick Look panel. Returns whether it
+    /// was over it, and so not for what lies beneath.
+    pub fn quick_look_event(&mut self, event: &Event, ctx: &mut EventCtx) -> bool {
+        // What was begun in the columns is finished there.
+        if !matches!(self.gesture, Gesture::Idle) {
+            return false;
+        }
+        let (Some(rect), Some(panel)) = (self.quick_look_rect(), &mut self.quick_look) else {
+            return false;
+        };
+        match panel.event(event, rect, ctx) {
+            quicklook::Outcome::Elsewhere => false,
+            quicklook::Outcome::Handled => true,
+            quicklook::Outcome::Close => {
+                self.quick_look = None;
+                true
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // The shelf.
     // ------------------------------------------------------------------
 
@@ -697,6 +802,9 @@ impl Browser {
     pub fn reload(&mut self) {
         // The selected files may have changed too.
         self.preview_key.clear();
+        if self.quick_look.is_some() {
+            self.quick_look = Some(QuickLook::new(Vec::new(), None));
+        }
         let mut i = 0;
         while i < self.columns.len() {
             if i > 0 && !self.columns[i].dir.is_dir() {
@@ -1104,6 +1212,7 @@ impl Browser {
                         .unwrap_or_else(|| browser.active_slot());
                     browser.after_removal(slot);
                     browser.show_errors("Couldn't delete", &errors);
+                    browser.refresh_preview();
                 }
                 cx.request_paint();
             });
@@ -1867,6 +1976,13 @@ impl Browser {
             ctx.request_paint();
             return;
         }
+        // Whatever modifiers are held: the window losing the keyboard closes
+        // the panel with an Escape, too, in the middle of Alt+Tab.
+        if matches!(key, Key::Named(NamedKey::Escape)) && self.quick_look.take().is_some() {
+            ctx.consume_event();
+            ctx.request_paint();
+            return;
+        }
         if mods.control || mods.alt || mods.logo {
             let home = Accel::primary('h').shift();
             match key {
@@ -1927,15 +2043,27 @@ impl Browser {
         }
         self.typed_at = Instant::now();
         self.typed.extend(ch.to_lowercase());
-        let slot = self.active.min(self.columns.len() - 1);
-        let hit = self.columns[slot]
-            .entries
-            .iter()
-            .position(|e| e.label.to_lowercase().starts_with(&self.typed));
-        if let Some(row) = hit {
-            self.select_row(slot, row);
+        if let Some(row) = self.find_typed(&self.typed) {
+            self.select_row(self.active_slot(), row);
             ctx.request_paint();
         }
+    }
+
+    /// The first entry of the active column starting with `typed`.
+    fn find_typed(&self, typed: &str) -> Option<usize> {
+        self.columns[self.active_slot()]
+            .entries
+            .iter()
+            .position(|e| e.label.to_lowercase().starts_with(typed))
+    }
+
+    /// Whether a space typed now goes on with a name being searched for — as
+    /// in "my file" — rather than opening Quick Look.
+    pub fn space_continues_search(&self) -> bool {
+        !self.typed.is_empty()
+            && self.rename.is_none()
+            && self.typed_at.elapsed() <= TYPE_AHEAD
+            && self.find_typed(&format!("{} ", self.typed)).is_some()
     }
 
     // ------------------------------------------------------------------
@@ -2140,8 +2268,9 @@ impl Browser {
     }
 
     /// Brings the info column up to date with the selection of the last
-    /// column, and asks for the thumbnail it shows.
-    fn refresh_preview(&mut self) {
+    /// column, and the Quick Look panel with that of the active one, and asks
+    /// for the thumbnails they show.
+    pub fn refresh_preview(&mut self) {
         let key = self
             .columns
             .last()
@@ -2162,6 +2291,15 @@ impl Browser {
             let size = thumbs::Size::for_pixels(PREVIEW_MAX as f32 * self.scale);
             self.thumbs.get(&info.path, &info.mime, info.mtime, size);
         }
+        if let Some(panel) = &self.quick_look {
+            let subject = self.quick_look_subject();
+            if !panel.is_about(&subject) {
+                self.quick_look = Some(self.look_at(subject));
+            }
+        }
+        if let Some(panel) = &mut self.quick_look {
+            panel.refresh(&mut self.thumbs);
+        }
     }
 
     /// The info column: thumbnail or icon, name, and a table of facts.
@@ -2173,13 +2311,10 @@ impl Browser {
             return;
         };
         let saved = p.push_clip_frame(field, 1, Merged::NONE);
-        let x = field.x + INFO_PAD;
         let inner_w = (field.w - 2 * INFO_PAD).max(0);
         self.info_scroll = self.info_scroll.min(self.info_height - field.h).max(0);
         let top = field.y + INFO_PAD + 4 - self.info_scroll;
         let mut y = top;
-        let font = theme.font_size;
-        let line_h = (font * 1.45).round() as i32;
 
         // The picture: a thumbnail, or the type's icon while there is none.
         let (thumb, icon, name, rows) = match preview {
@@ -2235,69 +2370,7 @@ impl Browser {
             }
         }
 
-        // The name, bold and centered, wrapped as needed.
-        let bold = |p: &Painter, s: &str| {
-            p.measure_text_styled(s, font, FontFamily::Sans, FontStyle::Bold)
-                .w
-        };
-        let lines: Vec<String> = p
-            .wrap_text_styled(&name, font, inner_w, FontFamily::Sans, FontStyle::Bold)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        for line in lines {
-            let w = bold(p, &line);
-            p.text_styled(
-                field.x + (field.w - w) / 2,
-                y,
-                &line,
-                font,
-                theme.text,
-                FontFamily::Sans,
-                FontStyle::Bold,
-            );
-            y += line_h;
-        }
-        y += 8;
-
-        // The facts: labels right-aligned against their values — or, where
-        // the column is too narrow for a date beside its label, each label
-        // above its value.
-        let label_w = rows
-            .iter()
-            .map(|(k, _)| p.measure_text(&format!("{k}:"), font).w)
-            .max()
-            .unwrap_or(0);
-        let beside = inner_w - label_w - 6 >= p.measure_text("0000-00-00 00:00", font).w;
-        let (value_x, gap) = if beside {
-            (x + label_w + 6, 2)
-        } else {
-            (x + 8, 6)
-        };
-        let value_w = (field.right() - INFO_PAD - value_x).max(1);
-        for (label, value) in rows {
-            let label = format!("{label}:");
-            if beside {
-                let lw = p.measure_text(&label, font).w;
-                p.text(x + label_w - lw, y, &label, font, theme.disabled_text);
-            } else {
-                p.text(x, y, &label, font, theme.disabled_text);
-                y += line_h;
-            }
-            let lines: Vec<String> = p
-                .wrap_text(value, font, value_w)
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-            for line in &lines {
-                p.text(value_x, y, line, font, theme.text);
-                y += line_h;
-            }
-            if lines.is_empty() {
-                y += line_h;
-            }
-            y += gap;
-        }
+        let y = paint_facts(p, theme, field, y, &name, rows);
         self.info_height = y - top + 2 * INFO_PAD;
         p.restore_clip(saved);
     }
@@ -2410,6 +2483,9 @@ impl Widget for Browser {
         self.refresh_shelf();
         self.sync();
         self.scale = p.scale();
+        if !p.is_popup_pass() {
+            self.screen = p.screen_area();
+        }
         self.refresh_preview();
         if self.shelf_view {
             self.paint_shelf(p, theme);
@@ -2504,6 +2580,9 @@ impl Browser {
                 for col in &mut self.columns {
                     col.bar.event(event, ctx);
                 }
+                if let Some(panel) = &mut self.quick_look {
+                    panel.tick(ctx);
+                }
                 ctx.request_paint();
             }
             Event::KeyDown { key, modifiers } => self.key_down(key, *modifiers, ctx),
@@ -2556,8 +2635,70 @@ impl Browser {
 // Helpers.
 // ============================================================================
 
+/// Draws what there is to know about a file down the column `field`, from `y`:
+/// its name, then the facts in `rows`. Returns where they end.
+pub(crate) fn paint_facts(
+    p: &mut Painter,
+    theme: &Theme,
+    field: Rect,
+    mut y: i32,
+    name: &str,
+    rows: &[(&'static str, String)],
+) -> i32 {
+    let x = field.x + INFO_PAD;
+    let inner_w = (field.w - 2 * INFO_PAD).max(0);
+    let font = theme.font_size;
+    let line_h = (font * 1.45).round() as i32;
+
+    // The name, bold and centered, wrapped as needed.
+    let (family, style) = (FontFamily::Sans, FontStyle::Bold);
+    for line in p.wrap_text_styled(name, font, inner_w, family, style) {
+        let w = p.measure_text_styled(line, font, family, style).w;
+        let x = field.x + (field.w - w) / 2;
+        p.text_styled(x, y, line, font, theme.text, family, style);
+        y += line_h;
+    }
+    y += 8;
+
+    // The facts: labels right-aligned against their values — or, where the
+    // column is too narrow for a date beside its label, each label above its
+    // value.
+    let label_w = rows
+        .iter()
+        .map(|(k, _)| p.measure_text(&format!("{k}:"), font).w)
+        .max()
+        .unwrap_or(0);
+    let beside = inner_w - label_w - 6 >= p.measure_text("0000-00-00 00:00", font).w;
+    let (value_x, gap) = if beside {
+        (x + label_w + 6, 2)
+    } else {
+        (x + 8, 6)
+    };
+    let value_w = (field.right() - INFO_PAD - value_x).max(1);
+    for (label, value) in rows {
+        let label = format!("{label}:");
+        if beside {
+            let lw = p.measure_text(&label, font).w;
+            p.text(x + label_w - lw, y, &label, font, theme.disabled_text);
+        } else {
+            p.text(x, y, &label, font, theme.disabled_text);
+            y += line_h;
+        }
+        let lines = p.wrap_text(value, font, value_w);
+        for line in &lines {
+            p.text(value_x, y, line, font, theme.text);
+            y += line_h;
+        }
+        if lines.is_empty() {
+            y += line_h;
+        }
+        y += gap;
+    }
+    y
+}
+
 /// `pixels` (straight-alpha ARGB) composited over `bg`, opaque.
-fn flatten(pixels: &[u32], bg: Color) -> Vec<u32> {
+pub(crate) fn flatten(pixels: &[u32], bg: Color) -> Vec<u32> {
     let blend = |s: u32, d: u32, a: u32| (s * a + d * (255 - a) + 127) / 255;
     pixels
         .iter()
@@ -2609,7 +2750,7 @@ fn describe(paths: &[PathBuf]) -> String {
 }
 
 /// `text`, cut short with an ellipsis if it is wider than `max_w`.
-fn fit_text(p: &Painter, text: &str, size: f32, max_w: i32) -> String {
+pub(crate) fn fit_text(p: &Painter, text: &str, size: f32, max_w: i32) -> String {
     if max_w <= 0 {
         return String::new();
     }

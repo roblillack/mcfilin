@@ -250,17 +250,21 @@ fn sniff(path: &Path) -> &'static str {
     if let Some((_, mime)) = SIGNATURES.iter().find(|(sig, _)| head.starts_with(sig)) {
         return mime;
     }
-    let text = !head.contains(&0)
-        && match std::str::from_utf8(head) {
-            Ok(_) => true,
-            // A multi-byte character cut off by the end of the buffer is fine.
-            Err(e) => e.error_len().is_none(),
-        };
-    if text {
+    if is_text(head) {
         "text/plain"
     } else {
         "application/octet-stream"
     }
+}
+
+/// Whether `head`, the start of a file, reads as text: UTF-8 without NULs.
+pub fn is_text(head: &[u8]) -> bool {
+    !head.contains(&0)
+        && match std::str::from_utf8(head) {
+            Ok(_) => true,
+            // A multi-byte character cut off by the end of the buffer is fine.
+            Err(e) => e.error_len().is_none(),
+        }
 }
 
 fn unescape(s: &str) -> String {

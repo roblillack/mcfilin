@@ -19,6 +19,9 @@ fn main() {
     if let Some(font) = Font::load_sans() {
         backend = backend.with_sans_font(font);
     }
+    if let Some(font) = Font::load_monospace() {
+        backend = backend.with_mono_font(font);
+    }
     backend.render(&mut root); // lays the tree out
     root.focus_first(); // as the runtime does after the first layout
     // Optional scripted events from $EVENTS, separated by ";":
