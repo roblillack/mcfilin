@@ -10,6 +10,15 @@ While pre-1.0, the minor version is bumped for breaking changes.
 
 ## [Unreleased] - ReleaseDate
 
+### Added
+
+- Quick Look: the space bar, or Quick Look in the File menu, opens a panel with
+  a closer look at the selection — a large picture, the text of a file, or the
+  facts about a folder. The keyboard stays with the columns, so the selection
+  can be moved on with the panel following it. Space or Escape closes it.
+- macOS: thumbnails of photos, PDFs, office documents and films, drawn by the
+  system's own Quick Look. Only PNGs had one before.
+
 ## [0.1.0] - 2026-11-16
 
 Initial release.

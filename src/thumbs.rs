@@ -10,6 +10,9 @@
 //! manages to render gets a marker under `fail/mcfilin-<version>/`, so it isn't
 //! tried again until it changes.
 //!
+//! macOS has no such thumbnailers, but its own Quick Look, which is asked to
+//! draw the pictures, documents and films it knows.
+//!
 //! The work runs on a background thread. [`Thumbnails::get`] answers right
 //! away — with the image, "not yet", or "none" — and [`Thumbnails::poll`]
 //! picks up what the thread has finished since.
@@ -30,13 +33,19 @@ use crate::mime;
 
 /// How long a thumbnailer may take before it is given up on.
 const THUMBNAILER_TIMEOUT: Duration = Duration::from_secs(15);
-/// How many finished thumbnails are kept in memory.
+/// The same for macOS's Quick Look, which is quick, but never comes back from
+/// a file it can't make sense of.
+#[cfg(target_os = "macos")]
+const QLMANAGE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How many finished thumbnails are kept in memory, and how many pixels of
+/// them — a dozen of the largest size.
 const KEEP: usize = 24;
+const KEEP_PIXELS: usize = 12 * 1024 * 1024;
 /// Files larger than this aren't decoded by McFilin itself.
 const MAX_SELF_DECODE: u64 = 64 * 1024 * 1024;
 
 /// The sizes the standard defines, each a folder of the cache.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Size {
     Normal,
     Large,
@@ -45,7 +54,7 @@ pub enum Size {
 }
 
 impl Size {
-    pub fn pixels(self) -> u32 {
+    pub const fn pixels(self) -> u32 {
         match self {
             Size::Normal => 128,
             Size::Large => 256,
@@ -113,12 +122,21 @@ enum Outcome {
     Skipped,
 }
 
+/// What has come of asking for one file's thumbnail.
+struct State {
+    /// The best there is so far.
+    thumb: Thumb,
+    /// The largest size asked for, and whether it is still being made.
+    size: Size,
+    pending: bool,
+}
+
 pub struct Thumbnails {
-    states: HashMap<Key, Thumb>,
+    states: HashMap<Key, State>,
     /// Keys of the finished thumbnails held in memory, oldest first.
     order: VecDeque<Key>,
     jobs: Sender<Job>,
-    results: Receiver<(Key, Outcome)>,
+    results: Receiver<(Key, Size, Outcome)>,
 }
 
 impl Default for Thumbnails {
@@ -144,65 +162,100 @@ impl Thumbnails {
     }
 
     /// The thumbnail of `path` (of type `mime`, last modified at `mtime`
-    /// seconds), starting to make one if nobody has asked yet.
+    /// seconds), starting to make one if nobody has asked yet. It is at least
+    /// of `size` where the file has that much to show, except that a smaller
+    /// one asked for before stands in until the larger is done.
     pub fn get(&mut self, path: &Path, mime: &str, mtime: i64, size: Size) -> &Thumb {
         let key = (path.to_path_buf(), mtime);
-        if !self.states.contains_key(&key) {
+        if self.states.get(&key).is_none_or(|s| s.size < size) {
             let job = Job {
                 key: key.clone(),
                 mime: mime.to_string(),
                 size,
             };
-            let state = if self.jobs.send(job).is_ok() {
-                Thumb::Pending
-            } else {
-                Thumb::None
+            let pending = self.jobs.send(job).is_ok();
+            let thumb = match self.states.remove(&key).map(|s| s.thumb) {
+                Some(Thumb::Ready(img)) => Thumb::Ready(img),
+                _ if pending => Thumb::Pending,
+                _ => Thumb::None,
+            };
+            let state = State {
+                thumb,
+                size,
+                pending,
             };
             self.states.insert(key.clone(), state);
         }
-        &self.states[&key]
+        &self.states[&key].thumb
     }
 
     /// Whether something is still being worked on.
     pub fn pending(&self) -> bool {
-        self.states.values().any(|s| matches!(s, Thumb::Pending))
+        self.states.values().any(|s| s.pending)
     }
 
     /// Takes in what the background thread has finished. Returns whether
     /// anything changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        while let Ok((key, outcome)) = self.results.try_recv() {
+        while let Ok((key, size, outcome)) = self.results.try_recv() {
+            let Some(state) = self.states.get_mut(&key) else {
+                continue;
+            };
             changed = true;
+            // A larger one may have been asked for since, and be on its way.
+            let last = state.size == size;
+            if last {
+                state.pending = false;
+            }
             match outcome {
                 // Asked again later, it is queued anew.
-                Outcome::Skipped => {
+                Outcome::Skipped if last => {
                     self.states.remove(&key);
+                    self.order.retain(|k| *k != key);
                 }
-                Outcome::None => {
-                    self.states.insert(key, Thumb::None);
+                Outcome::None if last && matches!(state.thumb, Thumb::Pending) => {
+                    state.thumb = Thumb::None;
                 }
+                Outcome::Skipped | Outcome::None => {}
                 Outcome::Image(img) => {
-                    self.states.insert(key.clone(), Thumb::Ready(Rc::new(img)));
+                    state.thumb = Thumb::Ready(Rc::new(img));
+                    self.order.retain(|k| *k != key);
                     self.order.push_back(key);
-                    while self.order.len() > KEEP {
-                        if let Some(old) = self.order.pop_front() {
-                            self.states.remove(&old);
-                        }
-                    }
+                    self.drop_oldest();
                 }
             }
         }
         changed
     }
+
+    /// Lets go of the oldest thumbnails held beyond what is kept — never of
+    /// the newest.
+    fn drop_oldest(&mut self) {
+        let pixels = |states: &HashMap<Key, State>, key: &Key| match states.get(key) {
+            Some(State {
+                thumb: Thumb::Ready(img),
+                ..
+            }) => img.pixels.len(),
+            _ => 0,
+        };
+        let mut held: usize = self.order.iter().map(|k| pixels(&self.states, k)).sum();
+        while self.order.len() > KEEP || (self.order.len() > 1 && held > KEEP_PIXELS) {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            held -= pixels(&self.states, &old);
+            self.states.remove(&old);
+        }
+    }
 }
 
-fn worker(jobs: Receiver<Job>, results: Sender<(Key, Outcome)>) {
+fn worker(jobs: Receiver<Job>, results: Sender<(Key, Size, Outcome)>) {
     while let Ok(mut job) = jobs.recv() {
         // Only the newest request matters: the selection has moved on from
         // the others.
         while let Ok(newer) = jobs.try_recv() {
-            if results.send((job.key, Outcome::Skipped)).is_err() {
+            if results.send((job.key, job.size, Outcome::Skipped)).is_err() {
                 return;
             }
             job = newer;
@@ -211,7 +264,7 @@ fn worker(jobs: Receiver<Job>, results: Sender<(Key, Outcome)>) {
             Some(img) => Outcome::Image(img),
             None => Outcome::None,
         };
-        if results.send((job.key, outcome)).is_err() {
+        if results.send((job.key, job.size, outcome)).is_err() {
             return;
         }
     }
@@ -270,9 +323,17 @@ fn thumbnail(path: &Path, mime: &str, mtime: i64, size: Size) -> Option<Image> {
     let name = format!("{}.png", md5_hex(&uri));
     let mtime_text = mtime.to_string();
 
+    // At the largest size, asked for to look at a file closely, a smaller
+    // thumbnail is only good enough where there is no making a larger one —
+    // unless it doesn't fill its size, and so is all the file has to show.
+    let mut smaller = None;
     for s in size.search_order() {
         if let Some(img) = load_valid(&cache.join(s.dir()).join(&name), &uri, &mtime_text) {
-            return Some(img);
+            let whole = img.width.max(img.height) < s.pixels();
+            if s >= size || size < Size::XXLarge || whole {
+                return Some(img);
+            }
+            smaller = smaller.or(Some(img));
         }
     }
     let fail = cache
@@ -280,16 +341,18 @@ fn thumbnail(path: &Path, mime: &str, mtime: i64, size: Size) -> Option<Image> {
         .join(concat!("mcfilin-", env!("CARGO_PKG_VERSION")))
         .join(&name);
     if load_valid(&fail, &uri, &mtime_text).is_some() {
-        return None;
+        return smaller;
     }
 
-    let made = run_thumbnailers(path, &uri, mime, size).or_else(|| {
-        // Without a thumbnailer for PNGs, read the image ourselves.
-        let small = fs::metadata(path).is_ok_and(|m| m.len() <= MAX_SELF_DECODE);
-        (mime == "image/png" && small)
-            .then(|| decode_png(path).ok().map(|(img, _)| img))
-            .flatten()
-    });
+    let made = run_thumbnailers(path, &uri, mime, size)
+        .or_else(|| {
+            // Without a thumbnailer for PNGs, read the image ourselves.
+            let small = fs::metadata(path).is_ok_and(|m| m.len() <= MAX_SELF_DECODE);
+            (mime == "image/png" && small)
+                .then(|| decode_png(path).ok().map(|(img, _)| img))
+                .flatten()
+        })
+        .or_else(|| run_qlmanage(path, &uri, size));
     match made {
         Some(img) => {
             let img = scale_to_fit(img, size.pixels());
@@ -300,7 +363,7 @@ fn thumbnail(path: &Path, mime: &str, mtime: i64, size: Size) -> Option<Image> {
         None => {
             // Only a thumbnailer that was there and failed earns a marker;
             // a type nothing renders isn't a failure of this file.
-            if thumbnailer_for(mime).is_some() {
+            if thumbnailer_for(mime).is_some() || qlmanage_draws(path) {
                 let blank = Image {
                     width: 1,
                     height: 1,
@@ -308,7 +371,7 @@ fn thumbnail(path: &Path, mime: &str, mtime: i64, size: Size) -> Option<Image> {
                 };
                 let _ = save(&fail, &blank, &uri, &mtime_text);
             }
-            None
+            smaller
         }
     }
 }
@@ -643,32 +706,95 @@ fn run_thumbnailers(path: &Path, uri: &str, mime: &str, size: Size) -> Option<Im
         .map(|a| expand(a, path, uri, &out, size))
         .collect();
     let (program, rest) = args.split_first()?;
-    let mut child = Command::new(program)
-        .args(rest)
+    let img = run_to_end(Command::new(program).args(rest), THUMBNAILER_TIMEOUT)
+        .then(|| decode_png(&out).ok().map(|(img, _)| img))
+        .flatten();
+    let _ = fs::remove_file(&out);
+    img
+}
+
+/// Runs `command`, silently, and returns whether it succeeded — within
+/// `timeout`, or it is killed.
+fn run_to_end(command: &mut Command, timeout: Duration) -> bool {
+    let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .spawn();
+    let Ok(mut child) = child else {
+        return false;
+    };
     let started = Instant::now();
-    let ok = loop {
+    loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if started.elapsed() < THUMBNAILER_TIMEOUT => {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(20))
             }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break false;
+                return false;
             }
         }
-    };
-    let img = ok
-        .then(|| decode_png(&out).ok().map(|(img, _)| img))
+    }
+}
+
+/// Whether macOS's Quick Look is to draw the file, going by its extension:
+/// asked for a type it doesn't know, `qlmanage` waits forever rather than say
+/// so, and the system has no MIME types to go by.
+#[cfg(target_os = "macos")]
+pub fn qlmanage_draws(path: &Path) -> bool {
+    const KNOWN: &[&str] = &[
+        // Pictures.
+        "avif", "bmp", "gif", "heic", "heif", "icns", "ico", "jpe", "jpeg", "jpg", "psd", "svg",
+        "tif", "tiff", "webp", // Raw photos.
+        "arw", "cr2", "cr3", "dng", "nef", "orf", "raf", "rw2", // Documents.
+        "doc", "docx", "key", "numbers", "pages", "pdf", "ppt", "pptx", "rtf", "xls", "xlsx",
+        // Films.
+        "m4v", "mov", "mp4",
+    ];
+    path.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .is_some_and(|e| KNOWN.contains(&e.as_str()))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn qlmanage_draws(_path: &Path) -> bool {
+    false
+}
+
+/// Has macOS's Quick Look draw the file, if it is of a type it knows.
+#[cfg(target_os = "macos")]
+fn run_qlmanage(path: &Path, uri: &str, size: Size) -> Option<Image> {
+    if !qlmanage_draws(path) {
+        return None;
+    }
+    // It names the picture after the file, so it gets a folder to itself.
+    let dir = std::env::temp_dir().join(format!(
+        "mcfilin-thumb-{}-{}",
+        std::process::id(),
+        md5_hex(uri)
+    ));
+    create_private_dir(&dir).ok()?;
+    let mut command = Command::new("/usr/bin/qlmanage");
+    command
+        .args(["-t", "-s", &size.pixels().to_string(), "-o"])
+        .arg(&dir)
+        .arg(path);
+    let img = run_to_end(&mut command, QLMANAGE_TIMEOUT)
+        .then(|| {
+            let out = fs::read_dir(&dir).ok()?.flatten().next()?;
+            decode_png(&out.path()).ok().map(|(img, _)| img)
+        })
         .flatten();
-    let _ = fs::remove_file(&out);
+    let _ = fs::remove_dir_all(&dir);
     img
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_qlmanage(_path: &Path, _uri: &str, _size: Size) -> Option<Image> {
+    None
 }
 
 /// Fills in the `%` codes of a thumbnailer argument.
@@ -744,6 +870,103 @@ mod tests {
         assert!(load_valid(&file, "file:///x", "43").is_none());
         assert!(load_valid(&file, "file:///y", "42").is_none());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Thumbnails whose jobs go nowhere, with the other ends of its channels.
+    fn idle() -> (Thumbnails, Receiver<Job>, Sender<(Key, Size, Outcome)>) {
+        let (jobs, job_rx) = channel();
+        let (result_tx, results) = channel();
+        let thumbs = Thumbnails {
+            states: HashMap::new(),
+            order: VecDeque::new(),
+            jobs,
+            results,
+        };
+        (thumbs, job_rx, result_tx)
+    }
+
+    fn square(side: u32) -> Image {
+        Image {
+            width: side,
+            height: side,
+            pixels: vec![0; (side * side) as usize],
+        }
+    }
+
+    #[test]
+    fn a_smaller_thumbnail_stands_in_for_a_larger() {
+        let (mut thumbs, jobs, results) = idle();
+        let file = Path::new("/a.png");
+        let width = |t: &Thumb| match t {
+            Thumb::Ready(img) => Some(img.width),
+            _ => None,
+        };
+        let key: Key = (file.to_path_buf(), 1);
+        let done = |size, outcome| results.send((key.clone(), size, outcome)).unwrap();
+
+        thumbs.get(file, "image/png", 1, Size::Large);
+        thumbs.get(file, "image/png", 1, Size::Large);
+        assert_eq!(jobs.try_iter().count(), 1);
+        done(Size::Large, Outcome::Image(square(256)));
+        assert!(thumbs.poll() && !thumbs.pending());
+
+        // The larger one is made while the smaller one shows.
+        assert_eq!(
+            width(thumbs.get(file, "image/png", 1, Size::XXLarge)),
+            Some(256)
+        );
+        assert!(thumbs.pending());
+        done(Size::XXLarge, Outcome::Image(square(1024)));
+        assert!(thumbs.poll() && !thumbs.pending());
+        // It does for the smaller size, too, from then on.
+        assert_eq!(
+            width(thumbs.get(file, "image/png", 1, Size::Large)),
+            Some(1024)
+        );
+        assert_eq!(jobs.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn a_request_overtaken_by_a_larger_one_waits_for_it() {
+        let (mut thumbs, _jobs, results) = idle();
+        let file = Path::new("/a.png");
+        let key: Key = (file.to_path_buf(), 1);
+        thumbs.get(file, "image/png", 1, Size::Large);
+        thumbs.get(file, "image/png", 1, Size::XXLarge);
+        results
+            .send((key.clone(), Size::Large, Outcome::Skipped))
+            .unwrap();
+        thumbs.poll();
+        assert!(thumbs.pending());
+        results.send((key, Size::XXLarge, Outcome::None)).unwrap();
+        thumbs.poll();
+        assert!(!thumbs.pending());
+        let thumb = thumbs.get(file, "image/png", 1, Size::XXLarge);
+        assert!(matches!(thumb, Thumb::None));
+    }
+
+    #[test]
+    fn keeps_only_so_many_pixels() {
+        let (mut thumbs, _jobs, results) = idle();
+        for i in 0..20 {
+            let file = PathBuf::from(format!("/{i}.png"));
+            thumbs.get(&file, "image/png", 1, Size::XXLarge);
+            results
+                .send(((file, 1), Size::XXLarge, Outcome::Image(square(1024))))
+                .unwrap();
+        }
+        thumbs.poll();
+        assert_eq!(thumbs.order.len(), 12);
+        assert_eq!(thumbs.states.len(), 12);
+        assert!(thumbs.states.contains_key(&(PathBuf::from("/19.png"), 1)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quick_look_only_gets_types_it_knows() {
+        assert!(qlmanage_draws(Path::new("/a/Photo.HEIC")));
+        assert!(!qlmanage_draws(Path::new("/a/data.bin")));
+        assert!(!qlmanage_draws(Path::new("/a/jpg")));
     }
 
     #[test]
