@@ -10,6 +10,11 @@ While pre-1.0, the minor version is bumped for breaking changes.
 
 ## [Unreleased] - ReleaseDate
 
+### Changed
+
+- Built on saudade's upcoming 0.11, which repaints only what changed. Error
+  and confirmation boxes open through its dialog stack, which queues them.
+
 ## [0.1.0] - 2026-11-16
 
 Initial release.

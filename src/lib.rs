@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use saudade::{
-    Accel, Column, Dialog, Event, EventCtx, Menu, MenuBar, MenuItem, NamedKey, Painter,
-    PopupRequest, Rect, SvgImage, Theme, Widget, WindowConfig, include_svg,
+    Accel, Column, Event, EventCtx, Menu, MenuBar, MenuItem, NamedKey, Painter, PopupRequest, Rect,
+    SvgImage, Theme, Widget, WindowConfig, include_svg,
 };
 
 use browser::{Browser, MIN_COLUMN_WIDTH};
@@ -44,9 +44,7 @@ pub fn window(
     impl Widget + use<>,
     impl Fn() -> (Settings, WindowState) + use<>,
 ) {
-    let dialog = Rc::new(RefCell::new(Dialog::new()));
-    let browser =
-        Rc::new_cyclic(|this| RefCell::new(Browser::new(&start, dialog.clone(), this.clone())));
+    let browser = Rc::new_cyclic(|this| RefCell::new(Browser::new(&start, this.clone())));
     browser.borrow_mut().set_shelf_view(settings.shelf);
     browser.borrow_mut().set_path_view(settings.path_view);
 
@@ -54,15 +52,15 @@ pub fn window(
     let root = Rc::new(RefCell::new(
         Column::new()
             .add_fixed(menu_bar, MENU_BAR_H)
-            .add_fill(Shared(browser.clone()))
-            .add_overlay(Shared(dialog)),
+            .add_fill(Shared(browser.clone())),
     ));
 
     let (w, h) = state.size.unwrap_or((WINDOW_W, WINDOW_H));
-    let config = WindowConfig::new("McFilin", w.max(MIN_W), h.max(MIN_H))
-        .icon(ICON)
-        .resizable(true)
-        .min_size(MIN_W, MIN_H);
+    let config = WindowConfig::new("McFilin")
+        .with_size(w.max(MIN_W), h.max(MIN_H))
+        .with_icon(ICON)
+        .with_resizable(true)
+        .with_min_size(MIN_W, MIN_H);
 
     // The root is laid out at the window's size, so its bounds are that size.
     let current = {
