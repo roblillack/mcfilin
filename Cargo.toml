@@ -31,7 +31,8 @@ pre-release-replacements = [
 ]
 
 [dependencies]
-saudade = "0.11"
+# Unreleased 0.11: the current main of saudade.
+saudade = { git = "https://github.com/roblillack/saudade", rev = "acbeca38110ec81a164aad56e5e01ca964b88202" }
 # Thumbnails: the cache names them by the MD5 of the file's URI, and they are PNGs.
 md-5 = "0.10"
 png = "0.17"

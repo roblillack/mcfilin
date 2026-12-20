@@ -54,12 +54,12 @@
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::rc::{Rc, Weak};
+use std::rc::Weak;
 use std::time::{Duration, Instant};
 
 use saudade::{
-    Accel, Color, Cursor, Dialog, DragData, DropAction, Event, EventCtx, FontFamily, FontStyle,
-    Key, Merged, ModifierScheme, Modifiers, MouseButton, NamedKey, Painter, Point, Rect,
+    Accel, Color, Cursor, DragData, DropAction, Event, EventCtx, FontFamily, FontStyle, Key,
+    Merged, ModifierScheme, Modifiers, MouseButton, NamedKey, Painter, Point, Rect,
     SCROLLBAR_THICKNESS, ScrollBar, Size, SvgImage, TextInput, Theme, Widget, include_svg,
 };
 
@@ -414,10 +414,6 @@ pub struct Browser {
     thumbs: Thumbnails,
     /// The display scale of the last paint, to ask for thumbnails sharp enough.
     scale: f32,
-    dialog: Rc<RefCell<Dialog>>,
-    /// Errors still to be shown, `(title, message)`, waiting for the dialog
-    /// to be free.
-    errors: Vec<(String, String)>,
     /// This browser, for dialogs that act on it once confirmed.
     this: Weak<RefCell<Browser>>,
     rename: Option<Rename>,
@@ -425,7 +421,7 @@ pub struct Browser {
 }
 
 impl Browser {
-    pub fn new(start: &Path, dialog: Rc<RefCell<Dialog>>, this: Weak<RefCell<Browser>>) -> Self {
+    pub fn new(start: &Path, this: Weak<RefCell<Browser>>) -> Self {
         let mut me = Self {
             bounds: Rect::new(0, 0, 0, 0),
             columns: Vec::new(),
@@ -454,8 +450,6 @@ impl Browser {
             info_height: 0,
             thumbs: Thumbnails::new(),
             scale: 1.0,
-            dialog,
-            errors: Vec::new(),
             this,
             rename: None,
             clipboard: Clipboard::new(),
@@ -1090,23 +1084,21 @@ impl Browser {
             describe(&paths)
         );
         let this = self.this.clone();
-        self.dialog
-            .borrow_mut()
-            .show_confirm("Delete Immediately", message, "Delete", move |cx| {
-                if let Some(browser) = this.upgrade() {
-                    let mut browser = browser.borrow_mut();
-                    let errors = fsops::delete(&paths);
-                    // The selection may have moved on while the box was up.
-                    let slot = browser
-                        .columns
-                        .iter()
-                        .position(|c| paths.first().and_then(|p| p.parent()) == Some(&c.dir))
-                        .unwrap_or_else(|| browser.active_slot());
-                    browser.after_removal(slot);
-                    browser.show_errors("Couldn't delete", &errors);
-                }
-                cx.request_paint();
-            });
+        saudade::dialogs::show_confirm("Delete Immediately", message, "Delete", move |cx| {
+            if let Some(browser) = this.upgrade() {
+                let mut browser = browser.borrow_mut();
+                let errors = fsops::delete(&paths);
+                // The selection may have moved on while the box was up.
+                let slot = browser
+                    .columns
+                    .iter()
+                    .position(|c| paths.first().and_then(|p| p.parent()) == Some(&c.dir))
+                    .unwrap_or_else(|| browser.active_slot());
+                browser.after_removal(slot);
+                browser.show_errors("Couldn't delete", &errors);
+            }
+            cx.request_paint();
+        });
     }
 
     /// Re-reads the folders after the selection of the column in `slot` was
@@ -1130,24 +1122,11 @@ impl Browser {
         }
     }
 
-    fn show_errors(&mut self, title: &str, errors: &[String]) {
+    /// Shows `errors` in a box, if there are any. A box asked for while
+    /// another is up waits its turn.
+    fn show_errors(&self, title: &str, errors: &[String]) {
         if !errors.is_empty() {
-            self.errors.push((title.to_string(), errors.join("\n")));
-        }
-        self.flush_errors();
-    }
-
-    /// Shows the next waiting error, unless the dialog is busy — open, or in
-    /// the middle of running the confirmed action that failed.
-    fn flush_errors(&mut self) {
-        if self.errors.is_empty() {
-            return;
-        }
-        if let Ok(mut dialog) = self.dialog.try_borrow_mut()
-            && !dialog.is_open()
-        {
-            let (title, message) = self.errors.remove(0);
-            dialog.show_error(title, message);
+            saudade::dialogs::show_error(title, errors.join("\n"));
         }
     }
 
@@ -2406,7 +2385,6 @@ impl Widget for Browser {
     }
 
     fn paint(&mut self, p: &mut Painter, theme: &Theme) {
-        self.flush_errors();
         self.refresh_shelf();
         self.sync();
         self.scale = p.scale();

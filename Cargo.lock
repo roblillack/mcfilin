@@ -1599,9 +1599,8 @@ dependencies = [
 
 [[package]]
 name = "saudade"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9badc11e97fc415d25d1b8a92768d4a7addd3be7b6c5bf78a9799fa6805d9dc"
+version = "0.10.0"
+source = "git+https://github.com/roblillack/saudade?rev=acbeca38110ec81a164aad56e5e01ca964b88202#acbeca38110ec81a164aad56e5e01ca964b88202"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -1614,6 +1613,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-text",
+ "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "png",
  "saudade-macros",
@@ -1630,8 +1630,7 @@ dependencies = [
 [[package]]
 name = "saudade-macros"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c05ddfc4344babcf78529650b51469eea053cd02ca948a876e6b5bad4898f296"
+source = "git+https://github.com/roblillack/saudade?rev=acbeca38110ec81a164aad56e5e01ca964b88202#acbeca38110ec81a164aad56e5e01ca964b88202"
 dependencies = [
  "i_overlay",
  "kurbo",
