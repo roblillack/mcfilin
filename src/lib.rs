@@ -579,12 +579,23 @@ mod tests {
     #[test]
     fn the_wheel_scrolls_the_text_in_the_panel() {
         let mut w = Fixture::new("wheel", &["a"]);
-        // On an unknown screen the panel is inside the window, all of it seen.
+        // On an unknown screen the panel is over the middle of the window —
+        // of the columns below the menu bar — and no smaller for a small one.
         w.backend = MockBackend::new(WINDOW_W, WINDOW_H);
         w.backend.render(&mut w.root);
         w.key(NamedKey::Space);
         let panel = w.popups()[0];
-        assert!(panel.x >= 0 && panel.right() <= WINDOW_W);
+        assert!((panel.x + panel.w / 2 - WINDOW_W / 2).abs() <= 1);
+        assert!(panel.contains(Point::new(WINDOW_W / 2, WINDOW_H / 2)));
+        assert!(panel.w > WINDOW_W && panel.h > WINDOW_H);
+
+        // In a window large enough to see all of it, scroll bar included.
+        let (big_w, big_h) = (panel.w + 100, panel.h + 100);
+        w.backend = MockBackend::new(big_w, big_h);
+        w.backend.render(&mut w.root);
+        let panel = w.popups()[0];
+        assert!(panel.x >= 0 && panel.right() <= big_w);
+        assert!(panel.y >= 0 && panel.bottom() <= big_h);
 
         let before = w.backend.render(&mut w.root).pixels().to_vec();
         w.send(Event::Scroll {

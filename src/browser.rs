@@ -632,7 +632,7 @@ impl Browser {
     }
 
     /// Where the Quick Look panel is, while it shows: in the middle of the
-    /// screen, or of the window where the screen isn't known.
+    /// screen, or over the middle of the window where the screen isn't known.
     fn quick_look_rect(&self) -> Option<Rect> {
         let dragging = matches!(
             self.gesture,
@@ -644,7 +644,7 @@ impl Browser {
         if self.bounds.w <= 0 || self.bounds.h <= 0 {
             return None; // minimized
         }
-        Some(quicklook::place(self.screen.unwrap_or(self.bounds)))
+        Some(quicklook::place(self.screen, self.bounds))
     }
 
     /// The window the Quick Look panel takes, in the window's coordinates.

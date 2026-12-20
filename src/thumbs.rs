@@ -54,7 +54,7 @@ pub enum Size {
 }
 
 impl Size {
-    pub fn pixels(self) -> u32 {
+    pub const fn pixels(self) -> u32 {
         match self {
             Size::Normal => 128,
             Size::Large => 256,

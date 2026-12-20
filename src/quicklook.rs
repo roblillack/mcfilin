@@ -3,8 +3,8 @@
 //!
 //! The panel floats in a window of its own, which never takes the keyboard:
 //! that stays with the columns, so the arrow keys go on moving the selection,
-//! and the panel follows it. It opens in the middle of the screen (see
-//! [`place`]).
+//! and the panel follows it. It opens in the middle of the screen, or over
+//! the window where the screen isn't known (see [`place`]).
 //!
 //! It shows a picture of the file, as large as fits — a thumbnail of the
 //! largest size (see [`crate::thumbs`]) — or the text in it, to be scrolled
@@ -35,9 +35,17 @@ const CLOSE_BOX: i32 = 12;
 const SHADOW: i32 = 2;
 /// The least distance kept from the edges of the screen.
 const GAP: i32 = 6;
-/// The panel is this wide and tall at least, and at most.
+/// The panel is this wide and tall at least.
 const MIN_SIZE: Size = Size { w: 360, h: 300 };
-const MAX_SIZE: Size = Size { w: 640, h: 560 };
+/// And at most as wide and tall as the largest picture needs (see
+/// [`QuickLook::paint`]) …
+const MAX_SIZE: Size = Size {
+    w: PICTURE + 4 * PAD,
+    h: PICTURE + TITLE_H + CAPTION_H + 2 * PAD,
+};
+/// … but for so many percent of the screen.
+const MAX_SHARE: i32 = 80;
+const PICTURE: i32 = thumbs::Size::XXLarge.pixels() as i32;
 const ICON: i32 = 64;
 /// How wide the facts are set in the middle of the panel.
 const FACTS_W: i32 = 300;
@@ -422,16 +430,22 @@ fn tidy(text: &str) -> String {
     out
 }
 
-/// Where the panel goes: in the middle of `screen`, the area it has to itself.
+/// Where the panel goes: in the middle of `screen`, the area it has to itself,
+/// or over the middle of `window` where the screen isn't known.
 ///
-/// Its size goes by the screen's alone, not by what is in it, so it stays put
-/// while the selection moves.
-pub fn place(screen: Rect) -> Rect {
+/// It takes as much of the screen as the largest picture needs, up to 80% of
+/// it. Its size goes by the screen's alone, not by what is in it, so it stays
+/// put while the selection moves. With no screen to go by, it takes all the
+/// largest picture needs.
+pub fn place(screen: Option<Rect>, window: Rect) -> Rect {
+    let Some(screen) = screen else {
+        return centered(window, MAX_SIZE.w, MAX_SIZE.h);
+    };
     let area = screen.inset(GAP);
-    let w = (area.w * 2 / 5)
+    let w = (area.w * MAX_SHARE / 100)
         .clamp(MIN_SIZE.w, MAX_SIZE.w)
         .min(area.w - SHADOW);
-    let h = (area.h * 2 / 3)
+    let h = (area.h * MAX_SHARE / 100)
         .clamp(MIN_SIZE.h, MAX_SIZE.h)
         .min(area.h - SHADOW);
     centered(area, w, h)
@@ -448,13 +462,31 @@ mod tests {
             Rect::new(0, 20, 760, 460),
             Rect::new(0, 20, 380, 260), // too small for the least size
         ] {
-            let panel = place(screen);
+            let panel = place(Some(screen), Rect::new(0, 0, 100, 100));
             let (left, right) = (panel.x - screen.x, screen.right() - panel.right());
             let (top, bottom) = (panel.y - screen.y, screen.bottom() - panel.bottom());
             assert!((left - right).abs() <= 1 && (top - bottom).abs() <= 1);
             // On it, with the shadow.
             assert!(left >= SHADOW && top >= SHADOW);
         }
+    }
+
+    #[test]
+    fn grows_with_the_screen_up_to_what_the_largest_picture_needs() {
+        let screen = Rect::new(0, 0, 1280, 800);
+        let panel = place(Some(screen), Rect::new(0, 0, 100, 100));
+        let share = |n: i32| (n - 2 * GAP) * MAX_SHARE / 100;
+        assert_eq!((panel.w, panel.h), (share(1280), share(800)));
+
+        let panel = place(Some(Rect::new(0, 0, 3840, 2160)), screen);
+        assert_eq!((panel.w, panel.h), (MAX_SIZE.w, MAX_SIZE.h));
+
+        // Not by the window's size, where the screen isn't known.
+        let window = Rect::new(0, 0, 600, 400);
+        let panel = place(None, window);
+        assert_eq!((panel.w, panel.h), (MAX_SIZE.w, MAX_SIZE.h));
+        assert_eq!(panel.x + panel.w / 2, 300);
+        assert_eq!(panel.y + panel.h / 2, 200);
     }
 
     #[test]
