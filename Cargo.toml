@@ -31,8 +31,8 @@ pre-release-replacements = [
 ]
 
 [dependencies]
-# Unreleased 0.11: saudade's `typed-numbers` branch, until it is released.
-saudade = { git = "https://github.com/roblillack/saudade", rev = "45da0ba79912c9577eeb9ce36df5993a8554481b" }
+# Unreleased 0.11: saudade's `form-builders` branch, until it is released.
+saudade = { git = "https://github.com/roblillack/saudade", rev = "ef5356be52937f53ec75721c6349aaa6ae33ee2b" }
 # Thumbnails: the cache names them by the MD5 of the file's URI, and they are PNGs.
 md-5 = "0.10"
 png = "0.17"
