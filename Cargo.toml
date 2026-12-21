@@ -31,8 +31,8 @@ pre-release-replacements = [
 ]
 
 [dependencies]
-# Unreleased 0.11: saudade's `api-cleanup` branch, until it is released.
-saudade = { git = "https://github.com/roblillack/saudade", rev = "3269a85e05e11e33b5d3924b0226d7a0b1ee5180" }
+# Unreleased 0.11: saudade's main branch, until it is released.
+saudade = { git = "https://github.com/roblillack/saudade", rev = "f032a4b5907f13769faf422965648b9fa0a3611d" }
 # Thumbnails: the cache names them by the MD5 of the file's URI, and they are PNGs.
 md-5 = "0.10"
 png = "0.17"
