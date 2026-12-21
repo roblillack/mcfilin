@@ -31,8 +31,8 @@ pre-release-replacements = [
 ]
 
 [dependencies]
-# Unreleased 0.11: saudade's `handler-sugar` branch, until it is released.
-saudade = { git = "https://github.com/roblillack/saudade", rev = "717751bc5fbec125e82dd04fb49d7d1c2599ed42" }
+# Unreleased 0.11: saudade's `mock-by-label` branch, until it is released.
+saudade = { git = "https://github.com/roblillack/saudade", rev = "74e722496293be16604e3c636f40afe332cdf43f" }
 # Thumbnails: the cache names them by the MD5 of the file's URI, and they are PNGs.
 md-5 = "0.10"
 png = "0.17"
