@@ -31,8 +31,8 @@ pre-release-replacements = [
 ]
 
 [dependencies]
-# Unreleased 0.11: saudade's `list-models` branch, until it is released.
-saudade = { git = "https://github.com/roblillack/saudade", rev = "33e6a2a60abdfa9a83e9a734b88837defa0deae5" }
+# Unreleased 0.11: saudade's `structure` branch, until it is released.
+saudade = { git = "https://github.com/roblillack/saudade", rev = "960d5168c4920edac10f60d45c6d8917cc8a09d2" }
 # Thumbnails: the cache names them by the MD5 of the file's URI, and they are PNGs.
 md-5 = "0.10"
 png = "0.17"
