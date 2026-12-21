@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use saudade::{
-    Accel, Column, Event, EventCtx, Menu, MenuBar, MenuItem, NamedKey, Painter, PopupRequest, Rect,
-    SvgImage, Theme, Widget, WindowConfig, include_svg,
+    Accel, Column, Event, EventCtx, Menu, MenuBar, MenuItem, NamedKey, Painter, Rect, SvgImage,
+    Theme, Widget, WindowConfig, include_svg,
 };
 
 use browser::{Browser, MIN_COLUMN_WIDTH};
@@ -52,7 +52,7 @@ pub fn window(
     let root = Rc::new(RefCell::new(
         Column::new()
             .add_fixed(menu_bar, MENU_BAR_H)
-            .add_fill(Shared(browser.clone())),
+            .add_fill(browser.clone()),
     ));
 
     let (w, h) = state.size.unwrap_or((WINDOW_W, WINDOW_H));
@@ -81,7 +81,7 @@ pub fn window(
             (settings, WindowState { size })
         }
     };
-    (config, Shared(root), current)
+    (config, root, current)
 }
 
 /// The menu bar, built anew whenever the places on the shelf change so the Go
@@ -119,37 +119,25 @@ impl Menus {
     }
 }
 
-impl Widget for Menus {
-    fn bounds(&self) -> Rect {
-        self.bar.bounds()
+/// The bar does the rest; it is checked for a change before it paints or
+/// takes a key or a click.
+impl saudade::decorator::Decorator for Menus {
+    type Inner = MenuBar;
+    fn inner(&self) -> &MenuBar {
+        &self.bar
+    }
+    fn inner_mut(&mut self) -> &mut MenuBar {
+        &mut self.bar
     }
     fn paint(&mut self, painter: &mut Painter, theme: &Theme) {
         self.sync();
         self.bar.paint(painter, theme);
-    }
-    fn paint_overlay(&mut self, painter: &mut Painter, theme: &Theme) {
-        self.bar.paint_overlay(painter, theme);
     }
     fn event(&mut self, event: &Event, ctx: &mut EventCtx) {
         if let Event::KeyDown { .. } | Event::PointerDown { .. } = event {
             self.sync();
         }
         self.bar.event(event, ctx);
-    }
-    fn on_cancel(&mut self, ctx: &mut EventCtx) {
-        self.bar.on_cancel(ctx);
-    }
-    fn captures_pointer(&self) -> bool {
-        self.bar.captures_pointer()
-    }
-    fn accepts_accelerators(&self) -> bool {
-        self.bar.accepts_accelerators()
-    }
-    fn layout(&mut self, bounds: Rect) {
-        self.bar.layout(bounds);
-    }
-    fn popup_request(&self) -> Option<PopupRequest> {
-        self.bar.popup_request()
     }
 }
 
@@ -257,53 +245,4 @@ fn menu_bar(browser: &Rc<RefCell<Browser>>, bookmarks: &[String]) -> MenuBar {
             ],
         ))
         .add_menu(Menu::new("&Go", go))
-}
-
-/// A widget shared with the menu callbacks: the column owns this handle, the
-/// callbacks hold clones of the `Rc`.
-struct Shared<W: Widget>(Rc<RefCell<W>>);
-
-impl<W: Widget> Widget for Shared<W> {
-    fn bounds(&self) -> Rect {
-        self.0.borrow().bounds()
-    }
-    fn paint(&mut self, painter: &mut Painter, theme: &Theme) {
-        self.0.borrow_mut().paint(painter, theme);
-    }
-    fn paint_overlay(&mut self, painter: &mut Painter, theme: &Theme) {
-        self.0.borrow_mut().paint_overlay(painter, theme);
-    }
-    fn event(&mut self, event: &Event, ctx: &mut EventCtx) {
-        self.0.borrow_mut().event(event, ctx);
-    }
-    fn on_cancel(&mut self, ctx: &mut EventCtx) {
-        self.0.borrow_mut().on_cancel(ctx);
-    }
-    fn captures_pointer(&self) -> bool {
-        self.0.borrow().captures_pointer()
-    }
-    fn focusable(&self) -> bool {
-        self.0.borrow().focusable()
-    }
-    fn focus_first(&mut self) -> bool {
-        self.0.borrow_mut().focus_first()
-    }
-    fn set_focused(&mut self, focused: bool) {
-        self.0.borrow_mut().set_focused(focused);
-    }
-    fn accepts_accelerators(&self) -> bool {
-        self.0.borrow().accepts_accelerators()
-    }
-    fn layout(&mut self, bounds: Rect) {
-        self.0.borrow_mut().layout(bounds);
-    }
-    fn popup_request(&self) -> Option<PopupRequest> {
-        self.0.borrow().popup_request()
-    }
-    fn collect_popups(&self, out: &mut Vec<PopupRequest>) {
-        self.0.borrow().collect_popups(out);
-    }
-    fn wants_ticks(&self) -> bool {
-        self.0.borrow().wants_ticks()
-    }
 }
