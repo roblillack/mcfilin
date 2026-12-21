@@ -31,8 +31,8 @@ pre-release-replacements = [
 ]
 
 [dependencies]
-# Unreleased 0.11: saudade's `tracked` branch, until it is released.
-saudade = { git = "https://github.com/roblillack/saudade", rev = "a1f50d5708dc58e5bfc525350290cbf45eb4ddd4" }
+# Unreleased 0.11: saudade's `optional-values` branch, until it is released.
+saudade = { git = "https://github.com/roblillack/saudade", rev = "7be1f5106c3209c2e1b4e6f94849ee5ad7994329" }
 # Thumbnails: the cache names them by the MD5 of the file's URI, and they are PNGs.
 md-5 = "0.10"
 png = "0.17"
