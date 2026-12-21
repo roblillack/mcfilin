@@ -1600,7 +1600,7 @@ dependencies = [
 [[package]]
 name = "saudade"
 version = "0.10.0"
-source = "git+https://github.com/roblillack/saudade?rev=ef5356be52937f53ec75721c6349aaa6ae33ee2b#ef5356be52937f53ec75721c6349aaa6ae33ee2b"
+source = "git+https://github.com/roblillack/saudade?rev=065af15290177b95631446ab113dd73605a19bed#065af15290177b95631446ab113dd73605a19bed"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -1630,7 +1630,7 @@ dependencies = [
 [[package]]
 name = "saudade-macros"
 version = "0.2.0"
-source = "git+https://github.com/roblillack/saudade?rev=ef5356be52937f53ec75721c6349aaa6ae33ee2b#ef5356be52937f53ec75721c6349aaa6ae33ee2b"
+source = "git+https://github.com/roblillack/saudade?rev=065af15290177b95631446ab113dd73605a19bed#065af15290177b95631446ab113dd73605a19bed"
 dependencies = [
  "i_overlay",
  "kurbo",
